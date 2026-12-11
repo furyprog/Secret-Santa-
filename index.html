@@ -998,7 +998,7 @@
       const hist = state.hist = state.hist || {}, pub = state.pub = state.pub || {}, out = [];
       // liens envoyés (ou déjà suivis) : on retient chaque version
       state.draw.forEach(t => { if(!t.vid || !t.token) return;
-        if(!(hist[t.vid] || (state.sent && state.sent[t.name]))) return;
+        if(!(hist[t.vid] || (state.sent && state.sent[t.name]) || (state.seen && state.seen[t.vid]))) return;
         const h = hist[t.vid] = hist[t.vid] || {name:t.name, toks:[]}; h.name = t.name;
         if(!h.toks.includes(t.token)){ h.toks = h.toks.concat(t.token); if(h.toks.length > 10) h.toks = [h.toks[0]].concat(h.toks.slice(-9)); } }); // le premier lien envoyé est toujours gardé
       const curByName = {}; state.draw.forEach(t => { if(t.token) curByName[t.name] = t.token; });
@@ -1198,7 +1198,7 @@
   $("budget").onchange = ()=>{ if(state.draw) settingsChanged("Le montant a changé"); };
   function noteSent(){ // liens déjà envoyés : retenus avant d'être refaits, pour que l'ancien lien ouvre la page à jour
     const hist = state.hist = state.hist || {};
-    (state.draw || []).forEach(t => { if(!t.vid || !t.token || !(hist[t.vid] || state.sent[t.name])) return;
+    (state.draw || []).forEach(t => { if(!t.vid || !t.token) return; // tous les liens existants (même si « envoyé » n'a pas été coché)
       const h = hist[t.vid] = hist[t.vid] || {name:t.name, toks:[]}; if(!h.toks.includes(t.token)) h.toks = h.toks.concat(t.token); });
   }
   function settingsChanged(what){
@@ -1601,7 +1601,7 @@
 
   // ---------- sauvegarde / restauration ----------
   function backupCode(){
-    const bytes = new TextEncoder().encode(JSON.stringify({people:state.people, draw:state.draw, sent:state.sent, budget:state.budget, changed:state.changed, orgPhone:state.orgPhone, confirmed:state.confirmed, group:state.group, dateFrom:state.dateFrom, dateTo:state.dateTo, seen:state.seen||{}, kbase:state.kbase||"", ssName:ssList.names[ssList.cur]||""}));
+    const bytes = new TextEncoder().encode(JSON.stringify({people:state.people, draw:state.draw, sent:state.sent, budget:state.budget, changed:state.changed, orgPhone:state.orgPhone, confirmed:state.confirmed, group:state.group, dateFrom:state.dateFrom, dateTo:state.dateTo, seen:state.seen||{}, kbase:state.kbase||"", hist:state.hist||{}, ssName:ssList.names[ssList.cur]||""}));
     let bin = ""; bytes.forEach((b,i)=> bin += String.fromCharCode(b ^ KEY.charCodeAt(i % KEY.length) ^ ((i*37)&255)));
     return "SS1:" + btoa(bin);
   }
@@ -1681,6 +1681,11 @@
     const todo = state.draw.filter(t => !state.sent[t.name]).map(t => t.name);
     return {ok:"✅ Tirage reconstruit : " + givers.length + " lien(s) retrouvé(s), ils restent valables." + (todo.length ? " Lien à envoyer à : " + todo.join(", ") + "." : "")};
   }
+  function mergeHist(a, b){ // anciens liens envoyés : on garde ceux du téléphone et ceux de la sauvegarde
+    const h = JSON.parse(JSON.stringify(a || {}));
+    Object.entries(b || {}).forEach(([vid, x]) => { if(!x || !Array.isArray(x.toks)) return; const y = h[vid] = h[vid] || {name:x.name, toks:[]}; y.name = x.name; x.toks.forEach(t => { if(!y.toks.includes(t)) y.toks.push(t); }); });
+    return h;
+  }
   function restore(code, mode){
     if(!/SS1:/.test(code)){ const rb = rebuildFromLinks(code); if(rb){ const box = $("restoreMsg");
       box.innerHTML = rb.err ? '<div class="err" style="display:block">' + esc(rb.err) + '</div>' : '<div class="ok">' + esc(rb.ok) + '</div>';
@@ -1699,6 +1704,8 @@
     if(same && mode === "copy") d.ssName = uniqueName(d.ssName);
     if(same && mode === "replace"){
       const st = {people:d.people, draw:d.draw||null, sent:d.sent||{}, budget:d.budget||"", changed:d.changed||{}, orgPhone:d.orgPhone||"", confirmed:d.confirmed||{}, group:d.group||"", dateFrom:d.dateFrom||"", dateTo:d.dateTo||"", seen:d.seen||{}};
+      st.kbase = d.kbase || ""; let ex = null; try{ ex = JSON.parse(localStorage.getItem(keyOf(same))); }catch(e){}
+      st.hist = mergeHist(ex && ex.hist, d.hist); if(ex && ex.allVids) st.allVids = ex.allVids;
       try{ localStorage.setItem(keyOf(same), JSON.stringify(st)); }catch(e){}
       ssList.cur = same; saveList();
       try{ sessionStorage.setItem("ss-restored", "remplace"); }catch(e){}
@@ -1707,6 +1714,7 @@
     if(!empty){ // on ne remplace pas le Secret Santa affiché : la sauvegarde va dans un nouveau
       const id = Date.now().toString(36);
       const st = {people:d.people, draw:d.draw||null, sent:d.sent||{}, budget:d.budget||"", changed:d.changed||{}, orgPhone:d.orgPhone||"", confirmed:d.confirmed||{}, group:d.group||"", dateFrom:d.dateFrom||"", dateTo:d.dateTo||"", seen:d.seen||{}};
+      st.kbase = d.kbase || ""; st.hist = mergeHist(null, d.hist);
       try{ localStorage.setItem(keyOf(id), JSON.stringify(st)); }catch(e){}
       ssList.ids.push(id); ssList.cur = id; if(d.ssName) ssList.names[id] = d.ssName; saveList();
       try{ sessionStorage.setItem("ss-restored", "1"); }catch(e){}
@@ -1714,7 +1722,7 @@
     }
     if(d.ssName){ ssList.names[ssList.cur] = d.ssName; saveList(); renderList(); }
     state.kbase = d.kbase || ""; state.people = d.people; state.draw = d.draw || null; state.sent = d.sent || {}; state.budget = d.budget || ""; state.changed = d.changed || {}; state.orgPhone = d.orgPhone || ""; state.confirmed = d.confirmed || {}; state.group = d.group || ""; $("group").value = state.group; showGroup();
-    state.seen = d.seen || {};
+    state.seen = d.seen || {}; state.hist = mergeHist(state.hist, d.hist);
     state.dateFrom = d.dateFrom || ""; state.dateTo = d.dateTo || ""; $("dateFrom").value = state.dateFrom; $("dateTo").value = state.dateTo; showWhen(); $("budget").value = state.budget; save();
     renderRows(); renderSend(); renderSave(); $("restoreText").value = "";
     $("draw").textContent = state.draw ? "🎲 Relancer le tirage" : "🎲 Lancer le tirage";
@@ -1841,7 +1849,7 @@
 <script>
 // ---------- version et mise à jour automatique ----------
 (function(){
-  const APP_VERSION = "1.1.59"; // à changer à chaque publication, en même temps que VERSION dans sw.js
+  const APP_VERSION = "1.1.60"; // à changer à chaque publication, en même temps que VERSION dans sw.js
   document.querySelectorAll(".appVersion").forEach(e => e.textContent = "Version V" + APP_VERSION);
   // page cadeau : on attend la vérification de version avant de l'afficher, pour qu'une mise à jour ne la recharge pas pendant la saisie du code
   const rv = document.getElementById("reveal"), waitRv = rv && !rv.classList.contains("hidden");
