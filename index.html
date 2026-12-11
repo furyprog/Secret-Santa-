@@ -529,6 +529,13 @@
   // ---------- petit serveur : qui a ouvert son lien (aucun nom, seulement un code anonyme) ----------
   const API = "https://secret-santa.progfury.workers.dev";
   function newVid(){ const a = new Uint8Array(12); crypto.getRandomValues(a); return Array.from(a, x => "abcdefghijklmnopqrstuvwxyz0123456789"[x % 36]).join(""); }
+  function markOpen(t, vid){ // une fois par lien : l'organisateur voit si la personne a ouvert son lien à jour
+    if(!vid || !t) return; const k = openKey(t);
+    let done = []; try{ done = JSON.parse(localStorage.getItem("secretSanta.ouverts") || "[]"); }catch(e){}
+    if(done.includes(k)) return;
+    fetch(API + "/souhaits", {method:"POST", headers:{"Content-Type":"text/plain"}, body:JSON.stringify({k, id:vid, texte:new Date().toISOString()})})
+      .then(r => { if(r.ok || r.status === 403){ done.push(k); try{ localStorage.setItem("secretSanta.ouverts", JSON.stringify(done.slice(-200))); }catch(e){} } }).catch(()=>{});
+  }
   function markSeen(vid){ // envoi « simple » (text/plain), sans pré-vérification CORS, pour qu'il passe partout
     if(!vid) return;
     const body = JSON.stringify({id:vid});
@@ -571,6 +578,7 @@
       try{ if(now.length) localStorage.setItem("secretSanta.aPublier", JSON.stringify(now)); else localStorage.removeItem("secretSanta.aPublier"); }catch(e){}
       flushingV = false; });
   }
+  function openKey(t){ return "o" + tokHash(t); } // ouverture de CE lien précis (après un changement de personne)
   function closedKey(vid){ return "x" + h32("suppr|" + vid).toString(36).padStart(7,"0") + h32("SX2|" + vid).toString(36).padStart(7,"0"); }
   function pinOf(phone){ const d = String(phone||"").replace(/\D/g,""); return d.length >= 4 ? d.slice(-4) : ""; }
   function h32(str){ let h = 2166136261; for(const c of new TextEncoder().encode(str)){ h ^= c; h = Math.imul(h, 16777619) >>> 0; } return h; }
@@ -774,7 +782,7 @@
       }
       $("calLine").classList.remove("hidden");
     };
-    const reveal = ()=>{ $("gift").classList.add("hidden"); markSeen(d.vid);
+    const reveal = ()=>{ $("gift").classList.add("hidden"); markSeen(d.vid); markOpen(tok, d.vid);
       $("target").classList.remove("hidden"); $("secret").classList.remove("hidden");
       if(d.budget){ $("budgetVal").textContent = d.budget; $("budgetLine").classList.remove("hidden"); }
       if(d.age){ $("ageVal").textContent = d.age + " an" + (+d.age > 1 ? "s" : ""); $("ageLine").classList.remove("hidden"); }
@@ -987,6 +995,9 @@
   { let pd = null; try{ pd = JSON.parse(localStorage.getItem(LS + ".precedent")); }catch(e){}
     const a1 = rememberVids(state.draw), a2 = rememberVids(pd && pd.draw);
     if(a1 || a2){ try{ localStorage.setItem(LS, JSON.stringify(state)); }catch(e){} } }
+  // Vennecy'Santa (11/12) : la personne de ce lien a changé avant la V1.1.61 → son lien doit redevenir « non ouvert » jusqu'à ce qu'il rouvre sa page à jour
+  if(state.draw && state.draw.some(t => t.vid === "n7g492lo7nnq") && !(state.redo && state.redo.n7g492lo7nnq)){
+    state.redo = state.redo || {}; state.redo.n7g492lo7nnq = "2026-12-11T11:00:00.000Z"; try{ localStorage.setItem(LS, JSON.stringify(state)); }catch(e){} }
   const save = ()=>{ ensureIds(); try{ localStorage.setItem(LS, JSON.stringify(state)); }catch(e){} if(onSave) onSave(); publishVersions(); };
   // tirage modifié (ajout, retrait, nouveau tirage…) : pour chaque lien déjà envoyé, le serveur garde le lien valable,
   // chiffré avec l'ancien lien lui-même (seul celui qui a l'ancien lien peut le lire). L'ancien lien ouvre alors la page à jour.
@@ -1000,7 +1011,7 @@
       state.draw.forEach(t => { if(!t.vid || !t.token) return;
         if(!(hist[t.vid] || (state.sent && state.sent[t.name]) || (state.seen && state.seen[t.vid]))) return;
         const h = hist[t.vid] = hist[t.vid] || {name:t.name, toks:[]}; h.name = t.name;
-        if(!h.toks.includes(t.token)){ h.toks = h.toks.concat(t.token); if(h.toks.length > 10) h.toks = [h.toks[0]].concat(h.toks.slice(-9)); } }); // le premier lien envoyé est toujours gardé
+        if(!h.toks.includes(t.token)){ addTok(h, t); if(h.toks.length > 10) h.toks = [h.toks[0]].concat(h.toks.slice(-9)); } }); // le premier lien envoyé est toujours gardé
       const curByName = {}; state.draw.forEach(t => { if(t.token) curByName[t.name] = t.token; });
       for(const vid of Object.keys(hist)){
         const h = hist[vid], target = curByName[h.name] || null;
@@ -1196,10 +1207,18 @@
   $("budget").value = state.budget || "";
   $("budget").oninput = ()=>{ state.budget = $("budget").value.trim(); if(!state.draw) settingsChanged("Le montant a changé"); };
   $("budget").onchange = ()=>{ if(state.draw) settingsChanged("Le montant a changé"); };
+  function rcvOf(token, name){ const d = decode(token); if(!d) return null; if(!d.receiver.startsWith("~")) return d.receiver;
+    const x = unlock(d.receiver, pinOf(phoneOf(name)), name); return x === null ? null : x.split("\u0001")[0]; }
+  function addTok(h, t){ // nouveau lien pour cette personne : si sa personne a changé, son lien redevient « non ouvert »
+    if(h.toks.includes(t.token)) return;
+    const last = h.toks[h.toks.length - 1];
+    if(last){ const a = rcvOf(last, t.name), b = rcvOf(t.token, t.name); if(a && b && a !== b){ state.redo = state.redo || {}; state.redo[t.vid] = new Date().toISOString(); } }
+    h.toks = h.toks.concat(t.token);
+  }
   function noteSent(){ // liens déjà envoyés : retenus avant d'être refaits, pour que l'ancien lien ouvre la page à jour
     const hist = state.hist = state.hist || {};
     (state.draw || []).forEach(t => { if(!t.vid || !t.token) return; // tous les liens existants (même si « envoyé » n'a pas été coché)
-      const h = hist[t.vid] = hist[t.vid] || {name:t.name, toks:[]}; if(!h.toks.includes(t.token)) h.toks = h.toks.concat(t.token); });
+      const h = hist[t.vid] = hist[t.vid] || {name:t.name, toks:[]}; addTok(h, t); });
   }
   function settingsChanged(what){
     if(state.draw){
@@ -1508,7 +1527,13 @@
       if(r.ok){
         const got = await r.json(); state.seen = state.seen || {};
         let changed = false;
-        for(const id of ids){ if(got[id] && state.seen[id] !== got[id]){ state.seen[id] = got[id]; changed = true; } }
+        const redo = state.redo || {}, open2 = {};
+        await Promise.all(state.draw.filter(t => t.vid && t.token && redo[t.vid]).map(t => fetch(API + "/souhaits?k=" + openKey(t.token), {cache:"no-store"})
+          .then(x => x.ok ? x.json() : null).then(j => { open2[t.vid] = j ? (j.texte || "") : null; }).catch(()=>{ open2[t.vid] = null; })));
+        for(const id of ids){
+          if(redo[id]){ const v = open2[id]; if(v === null || v === undefined) continue; // pas de réponse : on ne touche à rien
+            if(v && state.seen[id] !== v){ state.seen[id] = v; changed = true; } else if(!v && state.seen[id]){ delete state.seen[id]; changed = true; } continue; }
+          if(got[id] && state.seen[id] !== got[id]){ state.seen[id] = got[id]; changed = true; } }
         if(changed){ save(); renderSend(); }
         if(changed || !wishLoaded) refreshWishes(); // au démarrage aussi : sinon le compte « sans idée cadeau » restait à 0 pendant 2 min
       }
@@ -1601,7 +1626,7 @@
 
   // ---------- sauvegarde / restauration ----------
   function backupCode(){
-    const bytes = new TextEncoder().encode(JSON.stringify({people:state.people, draw:state.draw, sent:state.sent, budget:state.budget, changed:state.changed, orgPhone:state.orgPhone, confirmed:state.confirmed, group:state.group, dateFrom:state.dateFrom, dateTo:state.dateTo, seen:state.seen||{}, kbase:state.kbase||"", hist:state.hist||{}, ssName:ssList.names[ssList.cur]||""}));
+    const bytes = new TextEncoder().encode(JSON.stringify({people:state.people, draw:state.draw, sent:state.sent, budget:state.budget, changed:state.changed, orgPhone:state.orgPhone, confirmed:state.confirmed, group:state.group, dateFrom:state.dateFrom, dateTo:state.dateTo, seen:state.seen||{}, kbase:state.kbase||"", hist:state.hist||{}, redo:state.redo||{}, ssName:ssList.names[ssList.cur]||""}));
     let bin = ""; bytes.forEach((b,i)=> bin += String.fromCharCode(b ^ KEY.charCodeAt(i % KEY.length) ^ ((i*37)&255)));
     return "SS1:" + btoa(bin);
   }
@@ -1705,7 +1730,7 @@
     if(same && mode === "replace"){
       const st = {people:d.people, draw:d.draw||null, sent:d.sent||{}, budget:d.budget||"", changed:d.changed||{}, orgPhone:d.orgPhone||"", confirmed:d.confirmed||{}, group:d.group||"", dateFrom:d.dateFrom||"", dateTo:d.dateTo||"", seen:d.seen||{}};
       st.kbase = d.kbase || ""; let ex = null; try{ ex = JSON.parse(localStorage.getItem(keyOf(same))); }catch(e){}
-      st.hist = mergeHist(ex && ex.hist, d.hist); if(ex && ex.allVids) st.allVids = ex.allVids;
+      st.hist = mergeHist(ex && ex.hist, d.hist); st.redo = Object.assign({}, ex && ex.redo, d.redo); if(ex && ex.allVids) st.allVids = ex.allVids;
       try{ localStorage.setItem(keyOf(same), JSON.stringify(st)); }catch(e){}
       ssList.cur = same; saveList();
       try{ sessionStorage.setItem("ss-restored", "remplace"); }catch(e){}
@@ -1714,7 +1739,7 @@
     if(!empty){ // on ne remplace pas le Secret Santa affiché : la sauvegarde va dans un nouveau
       const id = Date.now().toString(36);
       const st = {people:d.people, draw:d.draw||null, sent:d.sent||{}, budget:d.budget||"", changed:d.changed||{}, orgPhone:d.orgPhone||"", confirmed:d.confirmed||{}, group:d.group||"", dateFrom:d.dateFrom||"", dateTo:d.dateTo||"", seen:d.seen||{}};
-      st.kbase = d.kbase || ""; st.hist = mergeHist(null, d.hist);
+      st.kbase = d.kbase || ""; st.hist = mergeHist(null, d.hist); st.redo = d.redo || {};
       try{ localStorage.setItem(keyOf(id), JSON.stringify(st)); }catch(e){}
       ssList.ids.push(id); ssList.cur = id; if(d.ssName) ssList.names[id] = d.ssName; saveList();
       try{ sessionStorage.setItem("ss-restored", "1"); }catch(e){}
@@ -1722,7 +1747,7 @@
     }
     if(d.ssName){ ssList.names[ssList.cur] = d.ssName; saveList(); renderList(); }
     state.kbase = d.kbase || ""; state.people = d.people; state.draw = d.draw || null; state.sent = d.sent || {}; state.budget = d.budget || ""; state.changed = d.changed || {}; state.orgPhone = d.orgPhone || ""; state.confirmed = d.confirmed || {}; state.group = d.group || ""; $("group").value = state.group; showGroup();
-    state.seen = d.seen || {}; state.hist = mergeHist(state.hist, d.hist);
+    state.seen = d.seen || {}; state.hist = mergeHist(state.hist, d.hist); state.redo = Object.assign({}, state.redo, d.redo);
     state.dateFrom = d.dateFrom || ""; state.dateTo = d.dateTo || ""; $("dateFrom").value = state.dateFrom; $("dateTo").value = state.dateTo; showWhen(); $("budget").value = state.budget; save();
     renderRows(); renderSend(); renderSave(); $("restoreText").value = "";
     $("draw").textContent = state.draw ? "🎲 Relancer le tirage" : "🎲 Lancer le tirage";
@@ -1849,7 +1874,7 @@
 <script>
 // ---------- version et mise à jour automatique ----------
 (function(){
-  const APP_VERSION = "1.1.60"; // à changer à chaque publication, en même temps que VERSION dans sw.js
+  const APP_VERSION = "1.1.61"; // à changer à chaque publication, en même temps que VERSION dans sw.js
   document.querySelectorAll(".appVersion").forEach(e => e.textContent = "Version V" + APP_VERSION);
   // page cadeau : on attend la vérification de version avant de l'afficher, pour qu'une mise à jour ne la recharge pas pendant la saisie du code
   const rv = document.getElementById("reveal"), waitRv = rv && !rv.classList.contains("hidden");
